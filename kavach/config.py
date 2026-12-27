@@ -23,7 +23,16 @@ def _load_dotenv() -> None:
 
 
 def _int(name: str, default: int) -> int:
-    return int(os.environ.get(name, default))
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise RuntimeError(f"{name} must be a positive whole number, got {raw!r}.")
+    return value
 
 
 @dataclass(frozen=True)
