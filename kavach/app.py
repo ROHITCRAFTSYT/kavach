@@ -14,12 +14,14 @@ import tempfile
 from pathlib import Path
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 from fastapi.staticfiles import StaticFiles
 
 from . import analyzer, ingest, languages, pipeline
 from .config import get_settings
+from .limits import BodyLimitMiddleware
 from .models import Analysis, Modality, Source
 from .sarvam import SarvamError, SarvamGateway
 from .store import RateLimiter
@@ -70,13 +72,24 @@ async def security_headers(request: Request, call_next):
     return response
 
 
+MAX_CONTEXT_BYTES = 600_000
+UPLOAD_OVERHEAD_BYTES = 1024 * 1024  # multipart framing and the other form fields
+
+app.add_middleware(
+    BodyLimitMiddleware,
+    default_limit=settings.max_upload_mb * 1024 * 1024 + UPLOAD_OVERHEAD_BYTES,
+    path_limits={"/api/complaint": MAX_CONTEXT_BYTES},
+)
+
+
 TRUST_PROXY = os.environ.get("KAVACH_TRUST_PROXY", "").lower() in ("1", "true", "yes")
 
 
 def client_id(request: Request) -> str:
-    # X-Forwarded-For is client-controlled; only honour it behind a proxy we run (KAVACH_TRUST_PROXY=1).
-    forwarded = request.headers.get("x-forwarded-for") if TRUST_PROXY else None
-    return forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "unknown")
+    # Proxies append to X-Forwarded-For, so only the last hop comes from the proxy we run (KAVACH_TRUST_PROXY=1).
+    forwarded = ",".join(request.headers.getlist("x-forwarded-for")) if TRUST_PROXY else ""
+    last_hop = forwarded.split(",")[-1].strip()
+    return last_hop or (request.client.host if request.client else "unknown")
 
 
 def _rate_limit(request: Request) -> None:
@@ -134,9 +147,6 @@ async def analyze(request: Request, file: UploadFile | None = File(None), text: 
 
     return StreamingResponse(stream(), media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
-
-
-MAX_CONTEXT_BYTES = 600_000
 
 
 class Turn(BaseModel):
@@ -205,14 +215,20 @@ class ComplaintRequest(BaseModel):
 
 @app.post("/api/complaint", response_class=PlainTextResponse)
 async def complaint(request: Request, body: ComplaintRequest = Body(...)):
-    if int(request.headers.get("content-length") or 0) > MAX_CONTEXT_BYTES:
-        raise HTTPException(413, "Request too large.")
+    _rate_limit(request)
     return analyzer.complaint(body.source, body.analysis)
 
 
 @app.exception_handler(HTTPException)
 async def http_error(_: Request, exc: HTTPException):
     return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_: Request, exc: RequestValidationError):
+    fields = sorted({".".join(str(p) for p in e["loc"][1:]) for e in exc.errors() if len(e["loc"]) > 1})
+    detail = f" Check: {', '.join(fields[:5])}." if fields else ""
+    return JSONResponse({"error": f"The request was not valid.{detail}"}, status_code=422)
 
 
 # ------------------------------------------------------------------ static

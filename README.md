@@ -261,7 +261,7 @@ docs/       ARCHITECTURE.md · media/ (README screenshots)
 
 **Limitations today**
 - Vercel caps uploads at 4 MB and job timeouts at 240 s. Self-host with Docker for bigger files or longer calls.
-- The rate limiter keeps its counts in memory, so on serverless each instance counts separately. It keys on the client IP. `X-Forwarded-For` is honoured only when `KAVACH_TRUST_PROXY=1` (set this only behind a proxy you control).
+- The rate limiter keeps its counts in memory, so on serverless each instance counts separately. It keys on the client IP. `X-Forwarded-For` is honoured only when `KAVACH_TRUST_PROXY=1` (set this only behind a proxy you control), and then only its last hop, because clients can forge the earlier ones.
 - Voice output covers 11 languages. The other 11 get text only.
 - HEIC photos are not supported yet.
 - The eval set is small and mostly synthetic.

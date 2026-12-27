@@ -22,6 +22,7 @@ from .sarvam import SarvamError, SarvamGateway
 log = logging.getLogger("kavach.ingest")
 
 MAX_IMAGE_SIDE = 2400
+FFMPEG_TIMEOUT_SECONDS = 120
 
 
 class InputError(ValueError):
@@ -132,7 +133,10 @@ def normalise_audio(src: Path, dst: Path, max_seconds: int) -> float:
     """Convert anything ffmpeg understands to 16 kHz mono WAV (the rate Saaras works best at)."""
     cmd = [_ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
            "-vn", "-ac", "1", "-ar", "16000", "-t", str(max_seconds), str(dst)]
-    proc = subprocess.run(cmd, capture_output=True, timeout=120)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as exc:
+        raise InputError("That recording took too long to process. Try a shorter clip.") from exc
     if proc.returncode != 0 or not dst.exists():
         log.warning("ffmpeg failed: %s", proc.stderr[-400:])
         raise InputError("That recording could not be read. Try an MP3, M4A, OGG or WAV file.")
